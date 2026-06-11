@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inside Brood War — How a 1998 RTS Engine Really Works</title>
+<meta name="description" content="An interactive deep dive into the StarCraft: Brood War engine — lockstep simulation, deterministic fixed-point math, 1998-era networking, and the memory model — grounded in the OpenBW reverse-engineered source.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="progress"></div>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="logo">BW</span> Inside Brood War <small>· the engine, dissected</small></a>
+    <button class="nav-toggle btn">☰</button>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="history.html">History</a>
+      <a href="lockstep.html">Lockstep</a>
+      <a href="networking.html">Networking</a>
+      <a href="determinism.html">Determinism</a>
+      <a href="simulation.html">Simulation</a>
+      <a href="replays.html">Replays</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">An interactive engine teardown</div>
+    <h1>How Brood War<br>actually works.</h1>
+    <p class="lede">StarCraft: Brood War shipped in 1998 and is still played competitively today. Under the hood it is a deterministic, lockstep simulation engineered for the dial-up internet. Here is how every piece fits — explained from the real, reverse-engineered source.</p>
+    <div class="btn-row">
+      <a class="btn primary" href="history.html">Start the tour →</a>
+      <a class="btn" href="lockstep.html">Jump to the big idea</a>
+    </div>
+  </div>
+</header>
+
+<section class="tight">
+  <div class="wrap">
+    <div class="stats">
+      <div class="stat"><div class="v">24</div><div class="l">logical frames / second</div></div>
+      <div class="stat"><div class="v">2</div><div class="l">frame network latency</div></div>
+      <div class="stat"><div class="v">8.8</div><div class="l">bits of fixed-point fraction</div></div>
+      <div class="stat"><div class="v">~56k</div><div class="l">bits/sec it was built for</div></div>
+    </div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose reveal">
+    <div class="section-kicker">The premise</div>
+    <h2>A few hundred bytes per second ran a war of hundreds of units.</h2>
+    <p class="lead">In the late 1990s, two players connecting over a 56k modem could fight a battle with hundreds of units, projectiles, and effects — without ever sending the units over the wire. The trick: <b>don't send the game, send the inputs.</b> Every machine runs the <i>same</i> simulation, and as long as that simulation is perfectly deterministic, they all arrive at the same result, frame for frame.</p>
+    <p>That single decision — <b>lockstep determinism</b> — ripples through everything: the math is fixed-point so two CPUs never disagree on a rounding bit, the random number generator is seeded and synchronized, the netcode buffers commands a couple of frames ahead, and a rolling checksum constantly asks every machine "do you still agree with me?" If two machines ever diverge, the game has <i>desynced</i> — the cardinal sin of lockstep design.</p>
+    <p>This site walks that architecture from the top down, using <a href="https://github.com/OpenBW/openbw">OpenBW</a> — an open, faithful reverse-engineered rewrite of the original engine — as the source of truth. Real function names, real constants, real code.</p>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow">
+    <div class="panel glow" style="border-color:var(--zerg)">
+      <div class="section-kicker" style="color:var(--zerg)">Read this first · OpenBW is not Brood War</div>
+      <h3 style="margin-top:6px">Where the code on this site comes from — and where it differs.</h3>
+      <p class="dim"><b>OpenBW</b> is an independent, open-source re-implementation of the Brood War engine, written largely by <b>Vegard Mella</b> (handle <span class="mono">tscmoo</span>). It exists for preservation, research, and AI: it runs <i>headless</i> and on Linux, drives machine-learning frameworks like TorchCraft, and lets bots and tools simulate games without Blizzard's original executable. It is not made by Blizzard and ships none of Blizzard's code.</p>
+      <p class="dim" style="margin-bottom:0">Two things follow. First, OpenBW's <b>simulation</b> is reverse-engineered to match original Brood War <i>bit-for-bit</i> — the fixed-point math, the RNG, the order logic — because that's what lets it replay real games correctly. Second, the machinery <i>around</i> the simulation — the netcode and desync checksum you'll see in <span class="mono">sync.h</span> — is OpenBW's <b>own</b> design, not a copy of Blizzard's. Throughout the site, <span style="color:var(--zerg)">⬡ BW vs OpenBW</span> notes flag where the original game works differently or where the detail is OpenBW-specific.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="section-kicker">Chapters</div>
+    <h2>Click into the machine.</h2>
+    <p class="section-lede">Six chapters, each going deeper than the last. Start at the history, end inside the per-frame update loop.</p>
+    <div class="cards" style="margin-top:32px">
+      <a class="card cyan" href="history.html">
+        <span class="tag">🛰️</span>
+        <div class="idx">01 — CONTEXT</div>
+        <h3>The Game & Its Makers</h3>
+        <p>Blizzard, 1998, a crunch-born classic, and why a 27-year-old RTS became a national sport in Korea.</p>
+      </a>
+      <a class="card cyan" href="lockstep.html">
+        <span class="tag">🔁</span>
+        <div class="idx">02 — THE BIG IDEA</div>
+        <h3>Lockstep Simulation</h3>
+        <p>Send inputs, not state. Why every machine runs the identical game and what happens when one disagrees.</p>
+      </a>
+      <a class="card terran" href="networking.html">
+        <span class="tag">📡</span>
+        <div class="idx">03 — THE WIRE</div>
+        <h3>Networking in 1998</h3>
+        <p>Modems, IPX, and Battle.net. How dial-up constraints shaped a design still used 27 years later.</p>
+      </a>
+      <a class="card zerg" href="determinism.html">
+        <span class="tag">🎲</span>
+        <div class="idx">04 — THE GUARANTEE</div>
+        <h3>The Determinism Engine</h3>
+        <p>Fixed-point math, a seeded LCG, and the rolling desync checksum. Play with all three, live.</p>
+      </a>
+      <a class="card protoss" href="simulation.html">
+        <span class="tag">⚙️</span>
+        <div class="idx">05 — THE LOOP</div>
+        <h3>The Simulation</h3>
+        <p>One frame, start to finish: units, orders, the iscript animation VM, pathfinding, and the memory model.</p>
+      </a>
+      <a class="card cyan" href="replays.html">
+        <span class="tag">⏯️</span>
+        <div class="idx">06 — THE PAYOFF</div>
+        <h3>Replays</h3>
+        <p>A replay file is tiny because it stores no graphics — just a seed and a stream of commands. Determinism does the rest.</p>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow reveal">
+    <div class="note">
+      <b>How to read this.</b> Every chapter mixes plain-English explanation with collapsible <span class="mono">▸ deeper</span> panels and interactive demos. You can skim the prose, or click into the source-level detail. No prior engine knowledge assumed.
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <b>Inside Brood War</b> · educational teardown, not affiliated with Blizzard.<br>
+      Engine source: <a href="https://github.com/OpenBW/openbw">OpenBW</a> by <a href="https://github.com/tscmoo">Vegard Mella ("tscmoo")</a>.
+    </div>
+    <div>
+      Sources: <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Wyatt · Code of Honor</a> · <a href="https://en.wikipedia.org/wiki/StarCraft:_Brood_War">Wikipedia</a> · <a href="https://liquipedia.net/starcraft/Main_Page">Liquipedia</a><br>
+      StarCraft &amp; Brood War © Blizzard Entertainment.
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>

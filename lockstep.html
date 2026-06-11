@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lockstep Simulation — Inside Brood War</title>
+<meta name="description" content="Lockstep networking explained: send commands not state, advance every machine in step, and buffer input a fixed number of frames ahead. With an interactive turn-scheduling demo from the OpenBW source.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="progress"></div>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="logo">BW</span> Inside Brood War <small>· the engine, dissected</small></a>
+    <button class="nav-toggle btn">☰</button>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="history.html">History</a>
+      <a href="lockstep.html">Lockstep</a>
+      <a href="networking.html">Networking</a>
+      <a href="determinism.html">Determinism</a>
+      <a href="simulation.html">Simulation</a>
+      <a href="replays.html">Replays</a>
+    </div>
+  </div>
+</nav>
+
+<header class="page-head">
+  <div class="wrap">
+    <div class="crumbs"><a href="index.html">Home</a> / 02 — The Big Idea</div>
+    <h1>Lockstep Simulation</h1>
+    <p class="page-lede">The single decision the whole engine is built around: never send the game across the network. Send the inputs, and let every machine compute the identical game for itself.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The intuition</div>
+    <h2>Two calculators, one sum.</h2>
+    <p class="lead">Imagine two people with identical calculators agreeing to press the same buttons in the same order. They don't need to compare results — they're <i>guaranteed</i> to land on the same number. Now make the "calculator" a StarCraft match and the "buttons" your mouse clicks. That's lockstep.</p>
+    <p>Instead of one machine simulating the battle and broadcasting where every unit is — hundreds of positions, many times per second, far more than a modem could carry — each machine runs the <b>full simulation locally</b>. The only thing that crosses the network is the tiny stream of player <b>commands</b>: "select these units," "move here," "build a barracks there." A few bytes each.</p>
+
+    <div class="stats">
+      <div class="stat"><div class="v">~9</div><div class="l">bytes for a move order</div></div>
+      <div class="stat"><div class="v">~7</div><div class="l">bytes for a build order</div></div>
+      <div class="stat"><div class="v">0</div><div class="l">unit positions sent</div></div>
+    </div>
+
+    <p>Because nobody sends positions, the simulation on each machine <b>must</b> produce identical results from identical commands. The next chapter — <a href="determinism.html">determinism</a> — is entirely about making that guarantee bulletproof. This chapter is about the timing machinery that keeps everyone in step.</p>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The catch</div>
+    <h2>You can't run ahead of your opponent.</h2>
+    <p>Hard rule: <b>no machine advances a frame until everyone's commands for it have arrived.</b> Running ahead would mean computing a different game.</p>
+    <p>Naively that's a full round-trip per frame — unplayable on a 1998 modem. The fix is <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency"><b>latency buffering</b></a>: commands you issue now take effect a fixed number of frames in the <i>future</i>. While the network carries them, the game keeps simulating frames already locked in. OpenBW's default: <b>2 frames</b> (≈83&nbsp;ms at 24&nbsp;fps).</p>
+
+    <pre><code><span class="c">// sync.h:25 — the default lookahead</span>
+<span class="k">int</span> latency = <span class="n">2</span>;
+
+<span class="c">// sync.h:279 — your action is stamped to land `latency` frames ahead</span>
+client-&gt;scheduled_actions.push_back(
+    {(<span class="t">uint8_t</span>)(client-&gt;frame + sync_st.latency), pos, buffer_end});</code></pre>
+    <p class="codecap">The command you issue on frame N is scheduled for frame N+2. That 2-frame window is the slack the network gets to deliver it.</p>
+
+    <div class="note"><b>The trade-off in one line:</b> more latency = more network slack = more input lag. Brood War keeps it tight (2 frames ≈ 83&nbsp;ms at 24&nbsp;fps) and leans on a small jitter buffer rather than a big one.</div>
+  </div>
+</section>
+
+<!-- ============ INTERACTIVE DEMO ============ -->
+<section>
+  <div class="wrap">
+    <div class="section-kicker">Interactive</div>
+    <h2>Watch the lockstep clock tick.</h2>
+    <p class="section-lede">Two players. Every frame, each issues a command that's scheduled <span class="mono">latency</span> frames ahead. The server only advances the shared frame once <b>all</b> players' commands for it have arrived. Drop a packet and watch everyone stall — exactly as the real engine does.</p>
+
+    <div class="demo">
+      <div class="demo-head"><span class="dot"></span><span class="demo-title">lockstep scheduler</span></div>
+      <p class="demo-sub">sync.h · all_clients_in_sync() gates every frame</p>
+
+      <canvas id="ls" width="980" height="300" style="width:100%;height:auto;background:#070b14;border:1px solid var(--line);border-radius:10px"></canvas>
+
+      <div class="controls">
+        <button class="ctl" id="ls-step">▶ Step frame</button>
+        <button class="ctl" id="ls-auto">⏩ Auto-run</button>
+        <button class="ctl" id="ls-drop">📉 Drop P2's next packet</button>
+        <button class="ctl" id="ls-reset">↺ Reset</button>
+        <label>latency <input type="range" id="ls-lat" min="1" max="4" value="2"> <span id="ls-latv" class="mono">2</span></label>
+      </div>
+      <div class="readout" id="ls-out">Shared frame <b>0</b> · click <b>Step frame</b>.</div>
+    </div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Under the hood</div>
+    <h2>How the server decides to advance.</h2>
+    <p>The server keeps a <code>sync_frame</code> counter and, for each client, the last frame it has heard from. It will only step forward when every client is within <code>latency</code> frames of the shared clock. One laggard freezes the whole match — the classic "waiting for players…" stall.</p>
+
+    <pre><code><span class="c">// sync.h:949 — the gate. Note the signed-byte math for wraparound.</span>
+<span class="k">bool</span> <span class="f">all_clients_in_sync</span>() {
+  <span class="k">for</span> (<span class="k">auto</span>* c : ptr(sync_st.clients)) {
+    <span class="k">if</span> ((<span class="t">int8_t</span>)(sync_st.sync_frame - c-&gt;frame) &gt;= (<span class="t">int8_t</span>)sync_st.latency)
+      <span class="k">return</span> <span class="k">false</span>;   <span class="c">// someone hasn't caught up — stall</span>
+  }
+  <span class="k">return</span> <span class="k">true</span>;
+}</code></pre>
+    <p class="codecap">The frame counter is a <code>uint8_t</code> that wraps at 256. Casting the difference to <code>int8_t</code> makes "is client behind?" work correctly across the wrap.</p>
+
+    <details class="dd">
+      <summary>Why a <code>uint8_t</code> frame counter? <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>The sync layer only ever cares about <i>relative</i> frame distance within a small window (a few frames of latency), never the absolute frame number. A single byte is enough to express "how far apart are we," costs almost nothing on the wire, and wraps harmlessly — the signed-difference trick above treats 255→0 as "+1," not "−255." The full 32-bit game frame lives elsewhere, in the simulation state.</p>
+      </div>
+    </details>
+
+    <details class="dd">
+      <summary>What gets dropped if a client lags forever? <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>A client that falls and stays behind isn't allowed to freeze the game indefinitely. The server times stragglers out:</p>
+        <pre><code><span class="c">// sync.h:616 — drop a client that's both behind and silent for 60s</span>
+<span class="k">if</span> (now - c-&gt;last_synced &gt;= std::chrono::seconds(<span class="n">60</span>)) {
+  <span class="k">if</span> ((<span class="t">int8_t</span>)(sync_st.sync_frame - c-&gt;frame) &gt;= (<span class="t">int8_t</span>)sync_st.latency)
+    kill_client(c);
+}</code></pre>
+        <p>Each client is also given a generous per-client circular buffer for its in-flight commands — <code>1024 * 4 * latency</code> bytes (sync.h:231), about 8&nbsp;KB at the default latency.</p>
+      </div>
+    </details>
+
+    <details class="dd">
+      <summary>Frames vs. "turns" — and game speed <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>The simulation runs at a fixed <b>24 logical frames per second</b>. Game speed settings ("Fastest," "Fast," etc.) don't change the logic — they change how much real time each frame is allowed to take. At "Fastest," frames are pushed out as quickly as ~42&nbsp;ms apart. Because the logic per frame is identical regardless of speed, a replay recorded on one speed plays back identically on another.</p>
+        <p>The sync layer's "sync frame" is a coarser network heartbeat than the 24&nbsp;fps game frame; commands are batched and stamped to game frames as they're handed to the simulation (see the <a href="determinism.html">action stream</a>).</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The failure mode</div>
+    <h2 id="desync">When machines disagree: <span style="color:var(--red)">desync</span>.</h2>
+    <p>Lockstep's strength is its fragility. One bit of disagreement and the games drift apart forever. Common causes:</p>
+    <ul class="blist">
+      <li>a floating-point rounding difference between CPUs</li>
+      <li>an uninitialized variable</li>
+      <li>a different unit-iteration order — RNG then lands on the wrong unit</li>
+    </ul>
+    <p>Player A sees a Marine alive; B sees it dead. This is a <b>desync</b> — catastrophic, because there's no authoritative state to resync to. Every machine thinks it's right. Defense: hash the whole game state, compare constantly, drop whoever diverges — the <a href="determinism.html">next chapter</a>.</p>
+    <div class="note warn"><b>The cardinal sin.</b> In lockstep design, "it works on my machine" is literally the bug. Correctness means <i>every</i> machine agrees, bit for bit, forever.</div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap">
+    <div class="pager">
+      <a href="history.html"><div class="dir">← PREV</div><div class="ttl">01 · The Game & Its Makers</div></a>
+      <a class="next" href="networking.html"><div class="dir">NEXT →</div><div class="ttl">03 · Networking in 1998</div></a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <b>Inside Brood War</b> · educational teardown, not affiliated with Blizzard.<br>
+      Engine source: <a href="https://github.com/OpenBW/openbw">OpenBW</a> by <a href="https://github.com/tscmoo">Vegard Mella ("tscmoo")</a>.
+    </div>
+    <div>
+      Sources: <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Wyatt · Code of Honor</a> · <a href="https://en.wikipedia.org/wiki/StarCraft:_Brood_War">Wikipedia</a> · <a href="https://liquipedia.net/starcraft/Main_Page">Liquipedia</a><br>
+      StarCraft &amp; Brood War © Blizzard Entertainment.
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+<script>
+/* ---- interactive lockstep scheduler ---- */
+(function(){
+  var c = document.getElementById('ls'), ctx = c.getContext('2d');
+  var out = document.getElementById('ls-out');
+  var latEl = document.getElementById('ls-lat'), latV = document.getElementById('ls-latv');
+  var W = c.width, H = c.height;
+  var state, timer = null;
+
+  function reset(){
+    state = {
+      frame: 0,                 // shared sync frame
+      latency: parseInt(latEl.value,10),
+      players: [
+        {name:'P1', color:getCSS('--cyan'), arrived: {}, dropFrame: null},
+        {name:'P2', color:getCSS('--terran'), arrived: {}, dropFrame: null}
+      ],
+      log: 'Shared frame <b>0</b> · click <b>Step frame</b>.',
+      stalled: false
+    };
+    // each player has issued commands for frames 0..latency-1 already (pre-buffer)
+    state.players.forEach(function(p){ for(var f=0; f<state.latency; f++) p.arrived[f]=true; });
+    draw();
+    out.innerHTML = state.log;
+  }
+  function getCSS(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+  function dropNext(){
+    // P2's command for frame = current frame + latency goes missing
+    var f = state.frame + state.latency;
+    state.players[1].dropFrame = f;
+    state.log = 'P2\'s command for frame <b>'+f+'</b> will be dropped — issue it again by stepping.';
+    out.innerHTML = state.log;
+    draw();
+  }
+
+  function step(){
+    var L = state.latency;
+    // 1) can we advance the shared frame? need all players to have command for state.frame
+    var ready = state.players.every(function(p){ return p.arrived[state.frame]; });
+    if(!ready){
+      state.stalled = true;
+      var missing = state.players.filter(function(p){return !p.arrived[state.frame];}).map(function(p){return p.name;});
+      state.log = '⏸ <span style="color:var(--red)">STALL</span> — waiting on '+missing.join(', ')+' for frame <b>'+state.frame+'</b>. (all_clients_in_sync() = false)';
+      out.innerHTML = state.log;
+      draw();
+      return;
+    }
+    state.stalled = false;
+    // 2) advance: each player issues command for frame+L (unless dropped)
+    var target = state.frame + L;
+    state.players.forEach(function(p){
+      if(p.dropFrame === target){ p.dropFrame = null; /* this packet lost */ }
+      else { p.arrived[target] = true; }
+    });
+    state.log = '✓ advanced to frame <b>'+(state.frame+1)+'</b> · each player scheduled a command for frame <b>'+target+'</b> (N+'+L+').';
+    state.frame++;
+    out.innerHTML = state.log;
+    draw();
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    var L = state.latency;
+    var startF = Math.max(0, state.frame - 2);
+    var cols = 9;
+    var x0 = 70, colW = (W - x0 - 30) / cols;
+    var rowY = [90, 190];
+    // header: frame numbers
+    ctx.font = '12px JetBrains Mono, monospace';
+    for(var i=0;i<cols;i++){
+      var f = startF + i;
+      var x = x0 + i*colW;
+      ctx.fillStyle = (f===state.frame)? getCSS('--cyan') : getCSS('--text-faint');
+      ctx.textAlign='center';
+      ctx.fillText('f'+f, x+colW/2, 40);
+      if(f===state.frame){
+        ctx.strokeStyle = getCSS('--cyan'); ctx.globalAlpha=.5;
+        ctx.strokeRect(x+2, 55, colW-4, 180); ctx.globalAlpha=1;
+        ctx.fillStyle=getCSS('--cyan'); ctx.fillText('▲ now', x+colW/2, 255);
+      }
+    }
+    // rows
+    state.players.forEach(function(p, r){
+      ctx.fillStyle = p.color; ctx.textAlign='left'; ctx.font='bold 14px Inter, sans-serif';
+      ctx.fillText(p.name, 18, rowY[r]+6);
+      for(var i=0;i<cols;i++){
+        var f = startF + i, x = x0 + i*colW + colW/2, y = rowY[r];
+        var have = !!p.arrived[f];
+        var lost = (p.dropFrame === f);
+        ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI*2);
+        if(lost){ ctx.fillStyle='#2a1015'; ctx.fill(); ctx.strokeStyle=getCSS('--red'); ctx.lineWidth=2; ctx.stroke();
+          ctx.fillStyle=getCSS('--red'); ctx.textAlign='center'; ctx.font='12px JetBrains Mono'; ctx.fillText('✕', x, y+4);
+        } else if(have){ ctx.fillStyle=p.color; ctx.globalAlpha = f<state.frame?.35:1; ctx.fill(); ctx.globalAlpha=1;
+          ctx.fillStyle='#04111a'; ctx.textAlign='center'; ctx.font='11px JetBrains Mono'; ctx.fillText(f<state.frame?'·':'▣', x, y+4);
+        } else { ctx.fillStyle='#0e1626'; ctx.fill(); ctx.strokeStyle=getCSS('--line'); ctx.lineWidth=1; ctx.stroke(); }
+      }
+    });
+    // legend
+    ctx.font='11px JetBrains Mono'; ctx.textAlign='left'; ctx.fillStyle=getCSS('--text-faint');
+    ctx.fillText('▣ command buffered   · executed   ✕ lost packet', 18, 285);
+  }
+
+  document.getElementById('ls-step').onclick = step;
+  document.getElementById('ls-reset').onclick = reset;
+  document.getElementById('ls-drop').onclick = dropNext;
+  document.getElementById('ls-auto').onclick = function(){
+    if(timer){ clearInterval(timer); timer=null; this.textContent='⏩ Auto-run'; return; }
+    this.textContent='⏸ Pause'; var btn=this;
+    timer = setInterval(function(){ step(); if(state.frame>40){ clearInterval(timer); timer=null; btn.textContent='⏩ Auto-run'; } }, 600);
+  };
+  latEl.oninput = function(){ latV.textContent = this.value; reset(); };
+  reset();
+})();
+</script>
+</body>
+</html>

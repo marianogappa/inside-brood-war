@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Game & Its Makers — Inside Brood War</title>
+<meta name="description" content="The history of StarCraft and Brood War: Blizzard's 1998 RTS, the team that built it, the 'Overmind' crunch, and its second life as Korea's national esport.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="progress"></div>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="logo">BW</span> Inside Brood War <small>· the engine, dissected</small></a>
+    <button class="nav-toggle btn">☰</button>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="history.html">History</a>
+      <a href="lockstep.html">Lockstep</a>
+      <a href="networking.html">Networking</a>
+      <a href="determinism.html">Determinism</a>
+      <a href="simulation.html">Simulation</a>
+      <a href="replays.html">Replays</a>
+    </div>
+  </div>
+</nav>
+
+<header class="page-head">
+  <div class="wrap">
+    <div class="crumbs"><a href="index.html">Home</a> / 01 — Context</div>
+    <h1>The Game & Its Makers</h1>
+    <p class="page-lede">Before the engine, the people. Brood War's technical decisions only make sense against the studio, the deadline, and the dial-up world it was born into.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Origins</div>
+    <h2>A small studio that obsessed over feel.</h2>
+    <p class="lead">Blizzard — a modest Irvine team fresh off <i>Warcraft II</i> and <i>Diablo</i> — set out to build a sci-fi RTS. The first build, at <a href="https://en.wikipedia.org/wiki/StarCraft_(video_game)">E3 1996</a>, was mocked as "Warcraft in space." They scrapped the look and rebuilt.</p>
+    <ul class="blist">
+      <li><b>Mar 1998</b> — <a href="https://en.wikipedia.org/wiki/StarCraft_(video_game)">StarCraft</a> ships. Three genuinely-different races: adaptable <span style="color:var(--terran)">Terran</span>, swarming <span style="color:var(--zerg)">Zerg</span>, elite <span style="color:var(--protoss)">Protoss</span>.</li>
+      <li><b>Nov 1998</b> — the <a href="https://en.wikipedia.org/wiki/StarCraft:_Brood_War">Brood War</a> expansion (co-dev Saffire) tightens balance into the version played for decades.</li>
+    </ul>
+
+    <div class="note">
+      <b>"Brood War," not "StarCraft"?</b> Competitive play standardized on the expansion. "BW" = StarCraft <i>plus</i> Brood War — the version <a href="https://github.com/OpenBW/openbw">OpenBW</a> targets.
+    </div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow">
+    <div class="section-kicker">The people</div>
+    <h2>Engineers who shipped it.</h2>
+    <p class="section-lede">A few names worth knowing — the design and tech leads whose decisions you'll see echoed in the code throughout this site.</p>
+
+    <details class="dd" open>
+      <summary><a href="https://en.wikipedia.org/wiki/Patrick_Wyatt">Patrick Wyatt</a> — networking & Battle.net <span class="badge">tech</span></summary>
+      <div class="dd-body">
+        <ul class="blist">
+          <li>Lead programmer across early Blizzard; drove the netcode lineage <i>Warcraft</i> → <i>StarCraft</i> → <b>Battle.net</b> (launched 1997 with <i>Diablo</i>).</li>
+          <li>His blog, <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Code of Honor</a>, is the canonical first-hand account of the modem code, desync bugs, and lockstep design.</li>
+          <li>The takeaway the whole site rests on: <b>bandwidth was scarce, so you send commands, not state.</b></li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="dd">
+      <summary>Bob Fitch — lead engine programmer <span class="badge">tech</span></summary>
+      <div class="dd-body">
+        <p>Architected much of the engine, evolving the Warcraft codebase. The <b>data-driven design</b> you'll see — units, weapons, upgrades, and <code>iscript</code> animation bytecode all in external <code>.dat</code> files, not hardcoded — is what let a small team tune hundreds of unit interactions.</p>
+      </div>
+    </details>
+
+    <details class="dd">
+      <summary>Metzen, Phinney, Wood — design & story <span class="badge">design</span></summary>
+      <div class="dd-body">
+        <p>BW's depth is a <b>design</b> win, not just engineering: three races share one simulation yet feel like three games — why build orders are still being refined 25+ years on.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section>
+  <div class="wrap narrow">
+    <div class="section-kicker">Timeline</div>
+    <h2>From E3 flop to national sport.</h2>
+    <div class="timeline">
+      <div class="tl-item reveal"><div class="yr">1996</div><h4>The "Warcraft in space" reveal</h4><p>First StarCraft build shown at E3 to a lukewarm reception. Blizzard pulls it back and rebuilds the art and feel from scratch.</p></div>
+      <div class="tl-item reveal"><div class="yr">1997</div><h4>Battle.net launches</h4><p>With Diablo, Blizzard ships free online play. The matchmaking + lockstep model that StarCraft will use is proven on dial-up.</p></div>
+      <div class="tl-item reveal"><div class="yr">Mar 1998</div><h4>StarCraft ships</h4><p>Three asymmetric races, a 30-mission campaign, and a map editor. It sells in the millions and the modding scene ignites immediately.</p></div>
+      <div class="tl-item reveal"><div class="yr">Nov 1998</div><h4>Brood War expansion</h4><p>New units, campaigns, and crucial balance changes. This becomes <i>the</i> competitive version for the next 20+ years.</p></div>
+      <div class="tl-item reveal"><div class="yr">1999–2000</div><h4>Korea adopts it</h4><p>A boom in PC bangs (internet cafés) after the Asian financial crisis turns BW into a televised, professional spectator sport with star players and broadcast leagues.</p></div>
+      <div class="tl-item reveal"><div class="yr">2017</div><h4><a href="https://en.wikipedia.org/wiki/StarCraft:_Remastered">Remastered</a></h4><p>4K art over the <i>same</i> simulation. Determinism is so central that the original engine logic is preserved wholesale.</p></div>
+      <div class="tl-item reveal"><div class="yr">2015→</div><h4>OpenBW re-implements the engine</h4><p>Vegard Mella (<span class="mono">tscmoo</span>) writes <a href="https://github.com/OpenBW/openbw">OpenBW</a> — an independent, faithful reverse-engineering of the BW simulation. It runs headless on Linux and powers AI/ML research (TorchCraft) without Blizzard's executable. It's the source we quote throughout — <a href="index.html">but it is not Blizzard's code</a>.</p></div>
+      <div class="tl-item reveal"><div class="yr">today</div><h4>Still played, still studied</h4><p>Active pro and amateur scenes, ongoing bot tournaments (SSCAIT), and preservation work keep a 1998 engine alive and dissectable.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Why this matters for the engine</div>
+    <h2>The constraints were the design.</h2>
+    <p>Hold three facts in mind as you read the rest of this site, because every technical chapter traces back to them:</p>
+    <div class="grid-2" style="margin-top:18px">
+      <div class="panel"><h3 style="margin-top:0">Bandwidth was tiny</h3><p class="dim">A 56k modem and high latency meant you could not stream game state. The only affordable thing to send was the handful of bytes describing a player's clicks.</p></div>
+      <div class="panel"><h3 style="margin-top:0">CPUs varied wildly</h3><p class="dim">Two players had different processors. For both to compute the identical game, the math had to be bit-for-bit reproducible — no floating point allowed in the simulation.</p></div>
+    </div>
+    <p style="margin-top:22px">Those two pressures produce the entire architecture: <a href="lockstep.html">lockstep</a> to save bandwidth, <a href="determinism.html">fixed-point determinism</a> to survive different hardware, and a <a href="determinism.html#desync">desync checksum</a> to catch it the instant anything goes wrong.</p>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap">
+    <div class="pager">
+      <a href="index.html"><div class="dir">← BACK</div><div class="ttl">Home</div></a>
+      <a class="next" href="lockstep.html"><div class="dir">NEXT →</div><div class="ttl">02 · Lockstep Simulation</div></a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <b>Inside Brood War</b> · educational teardown, not affiliated with Blizzard.<br>
+      Engine source: <a href="https://github.com/OpenBW/openbw">OpenBW</a> by <a href="https://github.com/tscmoo">Vegard Mella ("tscmoo")</a>.
+    </div>
+    <div>
+      Sources: <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Wyatt · Code of Honor</a> · <a href="https://en.wikipedia.org/wiki/StarCraft:_Brood_War">Wikipedia</a> · <a href="https://liquipedia.net/starcraft/Main_Page">Liquipedia</a><br>
+      StarCraft &amp; Brood War © Blizzard Entertainment.
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>

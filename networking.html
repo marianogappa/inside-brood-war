@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Networking in 1998 — Inside Brood War</title>
+<meta name="description" content="How dial-up modems, IPX LANs, and Battle.net shaped the Brood War netcode — and the modern ASIO transport OpenBW uses to carry the same command stream.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="progress"></div>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="logo">BW</span> Inside Brood War <small>· the engine, dissected</small></a>
+    <button class="nav-toggle btn">☰</button>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="history.html">History</a>
+      <a href="lockstep.html">Lockstep</a>
+      <a href="networking.html">Networking</a>
+      <a href="determinism.html">Determinism</a>
+      <a href="simulation.html">Simulation</a>
+      <a href="replays.html">Replays</a>
+    </div>
+  </div>
+</nav>
+
+<header class="page-head">
+  <div class="wrap">
+    <div class="crumbs"><a href="index.html">Home</a> / 03 — The Wire</div>
+    <h1>Networking in 1998</h1>
+    <p class="page-lede">The internet Brood War was built for: screeching modems, 56 kilobits per second, and hundreds of milliseconds of latency. Those limits didn't constrain the design — they <i>were</i> the design.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The era</div>
+    <h2>Three ways to connect, all of them small.</h2>
+    <p class="lead">When StarCraft shipped, "online" meant one of three things, and none of them had bandwidth to spare.</p>
+
+    <div class="grid-2">
+      <div class="panel">
+        <h3 style="margin-top:0">📞 Dial-up modem</h3>
+        <p class="dim">Two players, one phone line each, connecting peer-to-peer. A <b>56k modem</b> peaked near 56 kilobits/sec downstream and far less up — with round-trip latency often 150–300&nbsp;ms. You could not afford to send game state.</p>
+      </div>
+      <div class="panel">
+        <h3 style="margin-top:0">🔌 IPX over LAN</h3>
+        <p class="dim">At a LAN party, machines spoke <b>IPX/SPX</b> (Novell's protocol, the era's default for games) over the local network. Fast and low-latency, but the game logic couldn't assume it — the same code had to run over a modem too.</p>
+      </div>
+    </div>
+    <div class="panel">
+      <h3 style="margin-top:0">🌐 Battle.net</h3>
+      <p class="dim">Blizzard's free service (launched 1997 with Diablo) handled <b>matchmaking, chat, and ladder</b> — finding you an opponent and brokering the connection. Critically, Battle.net mostly got out of the way once the match started: the actual in-game traffic was the lean command stream between the players, not a fat stream through Blizzard's servers. That's why it scaled cheaply.</p>
+    </div>
+
+    <div class="note"><b>On the wire (original BW):</b> in-game data ran over <b>UDP, <a href="https://liquipedia.net/starcraft/Port_Forwarding">port 6112</a></b> (walks up 6112–6119 if busy). LAN could also use <b>IPX</b>; direct play used modem/serial. Battle.net chat/matchmaking itself used TCP, but gameplay packets were UDP — small, frequent, loss-tolerant, with light reliability built on top for the command turns.</div>
+    <div class="note" style="border-color:var(--zerg);background:rgba(182,92,255,.06)"><b style="color:var(--zerg)">⬡ BW vs OpenBW.</b> OpenBW does <i>not</i> use UDP or talk to original BW clients. Its multiplayer layer is its own, carrying the command stream over <b>TCP or a Unix socket</b> through an explicit coordinator (see below). The shared part with real BW is the <i>simulation</i>, not the transport.</div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The forcing function</div>
+    <h2>Do the bandwidth math.</h2>
+    <p>A late-game StarCraft battle has on the order of <b>hundreds of units</b>, each with a position, facing, health, and order. Suppose you tried to stream that state. Even a stingy encoding — say 16 bytes per unit — for 400 units, 24 times a second, is:</p>
+    <pre><code>400 units × 16 bytes × 24 fps × 8 bits = <span class="n">1,228,800</span> bits/sec ≈ 1.2 Mbit/s</code></pre>
+    <p>That's <b>~22× more</b> than a 56k modem could carry — in the best case, ignoring overhead and the upstream being far slower. Streaming state was simply impossible. But the <i>commands</i> a player issues? A handful of clicks per second, a few bytes each. That fits in a whisper of bandwidth — and it's the same few bytes whether you command 4 units or 400.</p>
+
+    <div class="demo">
+      <div class="demo-head"><span class="dot"></span><span class="demo-title">bandwidth: stream state vs. stream commands</span></div>
+      <p class="demo-sub">drag the army size — see why lockstep was the only option on a 56k link</p>
+      <div class="controls">
+        <label>units on the field <input type="range" id="bw-units" min="10" max="400" value="200"> <span id="bw-unitsv" class="mono">200</span></label>
+      </div>
+      <canvas id="bw" width="980" height="190" style="width:100%;height:auto"></canvas>
+      <div class="readout" id="bw-out"></div>
+    </div>
+    <p class="dim" style="font-size:14px">The command line barely moves because it doesn't depend on army size — it depends on how fast a human can click. That decoupling is the whole point.</p>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Topology</div>
+    <h2>Eight players, no referee.</h2>
+    <p class="lead">"Peer-to-peer" means one specific thing: <b>Blizzard's servers aren't in the gameplay loop.</b> Battle.net matches you, then hands off. One player — the <b>host</b> — coordinates. No central server simulates the game, because there's nothing to simulate: every machine computes the full, identical game itself.</p>
+    <p>With up to 8 players, the job is smaller than it sounds:</p>
+    <ul class="blist terran">
+      <li>Network carries <b>commands only</b>, never state — a few bytes per player per turn.</li>
+      <li>Deterministic sim means no machine is ever told the <i>result</i> of anything.</li>
+      <li>Sole guarantee needed: <b>every player's commands reach everyone before that turn runs.</b></li>
+    </ul>
+
+    <h3>The turn clock</h3>
+    <ul class="blist">
+      <li>Commands batch into a coarse <b>network turn</b> (~¼ sec), not per 24fps frame.</li>
+      <li>Each turn's bundle is stamped to run turns-ahead — <a href="lockstep.html">latency buffering</a>, measured in turns.</li>
+      <li>Stacking commands per turn is what lets pros sustain <b>300+ APM</b> over a link that talks a few times a second <span class="dim">(<a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Wyatt</a>)</span>.</li>
+    </ul>
+
+    <h3>So who decides what goes on which frame?</h3>
+    <ul class="blist">
+      <li><b>Each player decides only their own.</b> Your machine stamps the commands <i>you</i> issued for turn N+latency.</li>
+      <li>Nobody arbitrates the outcome — the deterministic sim produces it identically everywhere.</li>
+      <li>Only the <i>order</i> within a turn must agree: fixed by <b>player slot number</b>, so every machine sorts identically.</li>
+      <li>The turn advances only once <b>all</b> bundles arrive.</li>
+    </ul>
+
+    <div class="note terran"><b>This is why one bad connection lags everyone.</b> A turn can't run until the slowest player's commands show up — so a single laggy player freezes all 8 machines at once. That universal "Waiting for players…" stall is lockstep's defining trade-off: no one can run ahead, by design.</div>
+
+    <div class="note" style="border-color:var(--zerg);background:rgba(182,92,255,.06)"><b style="color:var(--zerg)">⬡ BW vs OpenBW.</b> The exact wire shape of original BW — whether peers send directly to all others, or to the host who rebroadcasts — is a Storm/Battle.net implementation detail not pinned down here; what's certain is the host-coordinated, all-commands-to-everyone model above. <b>OpenBW</b> makes the coordinator explicit: clients connect to a <span class="mono">syncer</span> (a star topology) that collects each client's <span class="mono">scheduled_actions</span> and gates frame advance with <span class="mono">all_clients_in_sync()</span>. Same lockstep contract, concrete server-mediated plumbing.</div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Design consequences</div>
+    <h2>What scarce bandwidth forced.</h2>
+    <p>Every property people associate with Brood War's feel falls out of the network budget:</p>
+    <table class="bw">
+      <tr><th>The constraint</th><th>The design it forced</th></tr>
+      <tr><td>Can't send state</td><td><b>Lockstep</b> — send commands, simulate locally</td></tr>
+      <tr><td>Local simulation must match</td><td><b>Determinism</b> — fixed-point math, seeded RNG</td></tr>
+      <tr><td>Round-trips are slow</td><td><b>Latency buffering</b> — commands take effect 2 frames later</td></tr>
+      <tr><td>No authority to correct drift</td><td><b>Desync detection</b> — rolling state checksums</td></tr>
+      <tr><td>Commands are tiny &amp; ordered</td><td><b>Cheap replays</b> — record the command stream, replay it</td></tr>
+    </table>
+    <div class="note terran"><b>Selection capped at 12 units.</b> A famous BW quirk — you can only select 12 units at once — is partly a UI-era decision, but it also keeps command encodings small and bounded: a select command is <code>1 + (n × 2)</code> bytes, never more than 25 (actions.h:1005).</div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The transport, today</div>
+    <h2>The same command stream, modern plumbing.</h2>
+    <p>OpenBW keeps the lockstep protocol but carries it over a modern async transport (Boost.ASIO) with interchangeable backends — so the identical command stream can run over a real socket, a Unix pipe, or in-process for tooling and AI:</p>
+    <table class="bw">
+      <tr><th>Backend</th><th>File</th><th>Use</th></tr>
+      <tr><td>TCP socket</td><td><code>sync_server_asio_tcp.h</code></td><td>networked play; DNS resolution, reuse-address</td></tr>
+      <tr><td>Unix domain socket</td><td><code>sync_server_asio_local.h</code></td><td>same-machine clients, low overhead</td></tr>
+      <tr><td>POSIX stream / generic socket</td><td><code>sync_server_asio_socket.h</code></td><td>shared framing &amp; send-queue logic</td></tr>
+    </table>
+
+    <p>The wire framing is deliberately minimal — a 2-byte little-endian length prefix, then the payload:</p>
+    <pre><code><span class="c">// every message on the wire</span>
+[<span class="t">uint16_t</span> size]  <span class="c">// payload length, little-endian (header not counted)</span>
+[ payload  ]  <span class="c">// the command bytes</span></code></pre>
+    <p class="codecap">Reads happen in 0x1000-byte chunks; sends are queued per client and may span 0x2000-byte buffers (sync_server_asio_socket.h). Small, predictable, and easy to reason about — the same virtues the original needed on a modem.</p>
+
+    <details class="dd">
+      <summary>Where the actual command bytes come from <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>The payload is the serialized player action — a 1-byte action ID followed by its parameters (see <a href="determinism.html#actions">the action stream</a>). Those bytes are produced once, locally, and broadcast verbatim to every peer. Each peer feeds the identical bytes into its identical simulation. Nothing in the message describes <i>results</i> — only the player's <i>intent</i>.</p>
+      </div>
+    </details>
+
+    <details class="dd">
+      <summary>Why no authoritative game server? <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>Because there's nothing for one to authoritatively simulate — every client already computes the full, identical game. A central state server would be pure overhead and added latency. Battle.net's job was matchmaking and brokering the connection; the host player coordinates the match itself, with no Blizzard server in the gameplay loop. That's also why a free service was viable in 1998: there's no per-match server cost. The downside is no authority to arbitrate cheating or repair a desync — hence the strict <a href="determinism.html#desync">checksum</a> approach instead of correction.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap">
+    <div class="pager">
+      <a href="lockstep.html"><div class="dir">← PREV</div><div class="ttl">02 · Lockstep Simulation</div></a>
+      <a class="next" href="determinism.html"><div class="dir">NEXT →</div><div class="ttl">04 · The Determinism Engine</div></a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <b>Inside Brood War</b> · educational teardown, not affiliated with Blizzard.<br>
+      Engine source: <a href="https://github.com/OpenBW/openbw">OpenBW</a> by <a href="https://github.com/tscmoo">Vegard Mella ("tscmoo")</a>.
+    </div>
+    <div>
+      Sources: <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Wyatt · Code of Honor</a> · <a href="https://en.wikipedia.org/wiki/StarCraft:_Brood_War">Wikipedia</a> · <a href="https://liquipedia.net/starcraft/Main_Page">Liquipedia</a><br>
+      StarCraft &amp; Brood War © Blizzard Entertainment.
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+<script>
+(function(){
+  var c=document.getElementById('bw'), ctx=c.getContext('2d');
+  var el=document.getElementById('bw-units'), v=document.getElementById('bw-unitsv'), out=document.getElementById('bw-out');
+  function css(x){return getComputedStyle(document.documentElement).getPropertyValue(x).trim();}
+  var MODEM = 56000; // bits/sec
+  function draw(){
+    var units=+el.value; v.textContent=units;
+    var stateBits = units*16*24*8;          // 16 bytes/unit, 24fps
+    var cmdBits   = 3*9*8;                   // ~3 commands/sec, 9 bytes each
+    var W=c.width,H=c.height; ctx.clearRect(0,0,W,H);
+    var maxBits = Math.max(stateBits, MODEM*1.1);
+    var x0=180, barW=W-x0-90;
+    function bar(y,label,bits,color){
+      ctx.font='13px Inter'; ctx.fillStyle=css('--text'); ctx.textAlign='right';
+      ctx.fillText(label, x0-14, y+5);
+      var w = Math.max(2, barW * Math.min(1,bits/maxBits));
+      ctx.fillStyle=color; ctx.fillRect(x0,y-12,w,24);
+      ctx.fillStyle=css('--text-dim'); ctx.textAlign='left'; ctx.font='12px JetBrains Mono';
+      var txt = bits>1e6 ? (bits/1e6).toFixed(2)+' Mbit/s' : (bits/1000).toFixed(1)+' kbit/s';
+      ctx.fillText(txt, x0+w+8, y+4);
+    }
+    bar(40,'stream STATE', stateBits, css('--red'));
+    bar(95,'stream COMMANDS', cmdBits, css('--green'));
+    // modem ceiling line
+    var mx = x0 + barW*(MODEM/maxBits);
+    ctx.strokeStyle=css('--protoss'); ctx.setLineDash([5,4]); ctx.beginPath();
+    ctx.moveTo(mx,15); ctx.lineTo(mx,H-30); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle=css('--protoss'); ctx.font='11px JetBrains Mono'; ctx.textAlign='center';
+    ctx.fillText('56k modem ceiling', mx, H-12);
+    var ratio=(stateBits/MODEM);
+    out.innerHTML = 'Streaming state for '+units+' units needs <b>'+(ratio>1?ratio.toFixed(0)+'× over':'within')+'</b> a 56k link. Commands need <b>'+(cmdBits/1000).toFixed(2)+' kbit/s</b> — constant, regardless of army size.';
+  }
+  el.oninput=draw; draw();
+})();
+</script>
+</body>
+</html>

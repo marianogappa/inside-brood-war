@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Determinism Engine — Inside Brood War</title>
+<meta name="description" content="Fixed-point math, a seeded linear congruential RNG, and a rolling FNV-1a desync checksum — the three guarantees that keep every Brood War machine bit-for-bit identical. With live demos from the OpenBW source.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="progress"></div>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="logo">BW</span> Inside Brood War <small>· the engine, dissected</small></a>
+    <button class="nav-toggle btn">☰</button>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="history.html">History</a>
+      <a href="lockstep.html">Lockstep</a>
+      <a href="networking.html">Networking</a>
+      <a href="determinism.html">Determinism</a>
+      <a href="simulation.html">Simulation</a>
+      <a href="replays.html">Replays</a>
+    </div>
+  </div>
+</nav>
+
+<header class="page-head">
+  <div class="wrap">
+    <div class="crumbs"><a href="index.html">Home</a> / 04 — The Guarantee</div>
+    <h1>The Determinism Engine</h1>
+    <p class="page-lede">Lockstep only works if identical inputs produce identical games on every machine. Three mechanisms make that ironclad: fixed-point arithmetic, a synchronized random generator, and a constant desync checksum. All three are playable below.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Why floats are forbidden</div>
+    <h2>1. Fixed-point math: no rounding arguments.</h2>
+    <p class="lead"><a href="https://en.wikipedia.org/wiki/Floating-point_arithmetic">Floats</a> can give <i>slightly</i> different results across CPUs, compilers, and optimization flags — a last-bit disagreement in <code>0.1 + 0.2</code>. Invisible in a normal game; fatal in lockstep, where it means two machines compute different positions and desync. So the simulation uses <b>no floats</b>: every position, velocity, angle, and hit-point is an integer read as a fraction.</p>
+
+    <p>OpenBW's workhorse is <code>fp8</code> — a <b>24.8</b> fixed-point number: 24 integer bits and 8 fractional bits, stored in a plain <code>int32</code>. The "real" value is just <code>raw / 256</code>. Adding, multiplying, and comparing these is pure integer math — perfectly reproducible everywhere.</p>
+
+    <pre><code><span class="c">// util.h:703 — the fixed-point family</span>
+<span class="k">using</span> <span class="t">fp8</span>  = fixed_point&lt;<span class="n">24</span>, <span class="n">8</span>, <span class="k">true</span>&gt;;   <span class="c">// 24 int bits . 8 fraction bits, signed</span>
+<span class="k">using</span> <span class="t">fp16</span> = fixed_point&lt;<span class="n">16</span>, <span class="n">16</span>, <span class="k">true</span>&gt;;
+<span class="k">using</span> <span class="t">direction_t</span> = fixed_point&lt;<span class="n">0</span>, <span class="n">8</span>, <span class="k">true</span>, <span class="k">true</span>&gt;; <span class="c">// 256 directions = 360°</span></code></pre>
+
+    <div class="demo">
+      <div class="demo-head"><span class="dot"></span><span class="demo-title">fp8 — 24.8 fixed-point inspector</span></div>
+      <p class="demo-sub">drag a value · see the integer it's actually stored as · precision is exactly 1/256</p>
+      <div class="controls">
+        <label>value <input type="range" id="fp-val" min="-50" max="50" step="0.01" value="3.70"> <span id="fp-valv" class="mono">3.70</span></label>
+      </div>
+      <canvas id="fp" width="980" height="150" style="width:100%;height:auto"></canvas>
+      <div class="readout" id="fp-out"></div>
+    </div>
+    <p class="dim" style="font-size:14px">Notice the value snaps to multiples of <code>1/256 ≈ 0.0039</code>. There's no "almost 3.7" — there's raw <code>947</code>, which <i>is</i> <code>947/256</code>, identically on every CPU.</p>
+
+    <details class="dd">
+      <summary>Angles as a full byte: the 256-direction circle <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>Brood War divides the compass into <b>256 directions</b> — one per value of a byte — rather than 360 degrees. Turning is integer addition that wraps cleanly at 256. To move a unit, the engine doesn't call <code>sin/cos</code> (floats!); it looks up a precomputed table of 256 unit-vectors:</p>
+        <pre><code><span class="c">// bwgame.h:34 — a 256-entry table of fp8 unit direction vectors</span>
+<span class="k">static const</span> std::array&lt;<span class="t">xy_fp8</span>, <span class="n">256</span>&gt; direction_table = { ... };</code></pre>
+        <p>So "face the target and step forward" becomes: compute a direction byte, index the table, add the fp8 vector to position. All integer, all deterministic.</p>
+      </div>
+    </details>
+
+    <details class="dd">
+      <summary>Multiply &amp; divide without overflow <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>Multiplying two 24.8 numbers naively overflows (the product has 16 fraction bits and a doubled integer range). The fixed-point type provides scaled operators plus helpers like <code>multiply_divide(a, b, c)</code> = <code>a*b/c</code> computed in a wider intermediate to avoid overflow (util.h:685). The key property isn't speed — it's that the result is <i>defined</i> and <i>identical</i> for all inputs on all platforms.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Synchronized chance</div>
+    <h2>2. The RNG: random, but the same random everywhere.</h2>
+    <p class="lead">Combat has randomness — a shot, a critical, spawn jitter. But "random" in lockstep must mean <i>everyone rolls the same number</i>. The tool: a <a href="https://en.wikipedia.org/wiki/Linear_congruential_generator"><b>linear congruential generator</b></a> — one 32-bit state advanced by a fixed multiply-and-add. Same seed + same number of calls = identical sequence.</p>
+
+    <pre><code><span class="c">// bwgame.h:13192 — the entire random number generator</span>
+<span class="k">int</span> <span class="f">lcg_rand</span>(<span class="k">int</span> source) {
+  ++st.random_counts[source];          <span class="c">// track calls per source (256 sources)</span>
+  ++st.total_random_counts;
+  st.lcg_rand_state = st.lcg_rand_state * <span class="n">22695477</span> + <span class="n">1</span>;  <span class="c">// advance</span>
+  <span class="k">return</span> (st.lcg_rand_state &gt;&gt; <span class="n">16</span>) &amp; <span class="n">0x7fff</span>;  <span class="c">// take 15 high bits → [0, 32767]</span>
+}</code></pre>
+    <p class="codecap">The multiplier <code>22695477</code> is the same constant used by the MSVC runtime — unsurprising for a game built with Microsoft's compiler in the 90s.</p>
+
+    <div class="demo">
+      <div class="demo-head"><span class="dot"></span><span class="demo-title">lcg_rand — two machines, one seed</span></div>
+      <p class="demo-sub">set a seed, roll on both "machines" — they never diverge, because the math is identical</p>
+      <div class="controls">
+        <label>seed <input type="number" id="rng-seed" value="42" style="width:90px;font-family:var(--mono);background:var(--panel-2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:6px 8px"></label>
+        <button class="ctl" id="rng-roll">🎲 Roll both</button>
+        <button class="ctl" id="rng-reset">↺ Reseed</button>
+      </div>
+      <div class="grid-2" style="margin-top:6px">
+        <div class="panel" style="margin:0"><div class="mono" style="color:var(--cyan);font-size:13px">PLAYER 1 — Machine A</div><div id="rng-a" class="mono" style="font-size:13px;color:var(--text-dim);margin-top:8px;min-height:120px"></div></div>
+        <div class="panel" style="margin:0"><div class="mono" style="color:var(--terran);font-size:13px">PLAYER 2 — Machine B</div><div id="rng-b" class="mono" style="font-size:13px;color:var(--text-dim);margin-top:8px;min-height:120px"></div></div>
+      </div>
+      <div class="readout" id="rng-out" style="margin-top:14px"></div>
+    </div>
+
+    <details class="dd">
+      <summary>What is the <code>source</code> argument for? <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>Every RNG call passes a <code>source</code> id, and the engine counts calls per source in <code>random_counts[256]</code>. This is a debugging and desync-forensics aid: if two machines diverge, comparing per-source call counts pinpoints <i>which subsystem</i> rolled a different number of times — the usual root cause of a desync (e.g. one machine iterated a list one extra time). It does not affect the values produced.</p>
+      </div>
+    </details>
+    <details class="dd">
+      <summary>Where does the seed come from? <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>At game start the server derives a single seed and ships it to everyone, so all machines initialize <code>lcg_rand_state</code> identically:</p>
+        <pre><code><span class="c">// sync.h:509 — fold the client UIDs into one shared seed</span>
+<span class="t">uint32_t</span> seed = <span class="n">0</span>;
+<span class="k">for</span> (<span class="t">uint32_t</span> v : sync_state::uid_t::generate().vals) seed ^= v;</code></pre>
+        <p>In a <b>replay</b>, the seed is stored in the file header and restored on load — which is why a replay reproduces the match exactly. More in <a href="replays.html">chapter 06</a>.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The smoke alarm</div>
+    <h2 id="desync">3. Desync detection: hashing the whole game, constantly.</h2>
+    <p class="lead">Determinism is the goal; the checksum is the proof. Every machine periodically folds its entire critical game state into one 32-bit <a href="https://en.wikipedia.org/wiki/Fowler%E2%80%93Noll%E2%80%93Vo_hash_function">FNV-1a</a> hash and broadcasts it. Hashes differ → divergence → drop the offender, rather than let two games masquerade as one.</p>
+
+    <div class="note" style="border-color:var(--zerg);background:rgba(182,92,255,.06)"><b style="color:var(--zerg)">⬡ BW vs OpenBW.</b> The <i>concept</i> — periodic sync checksums that catch divergence — is genuine original Brood War, fundamental to its lockstep design (it's why the infamous "desync" exists). But the <i>specifics</i> below — FNV-1a, the 32-frame cadence, <span class="mono">kill_client()</span> — are <b>OpenBW's own</b> implementation in <span class="mono">sync.h</span>; Blizzard's Storm layer used a different checksum scheme. And in original BW, detection wasn't always this clean — machines often silently diverged and players kept playing different games ("I killed you" / "no you didn't") until the game noticed or simply died. The tidy "drop the offender" framing is the idealized version.</div>
+
+    <pre><code><span class="c">// sync.h:625 — fold the game state into one FNV-1a hash</span>
+<span class="t">uint32_t</span> hash = <span class="n">2166136261u</span>;             <span class="c">// FNV offset basis</span>
+<span class="k">auto</span> add = [&amp;](<span class="k">auto</span> v){ hash ^= (<span class="t">uint32_t</span>)v; hash *= <span class="n">16777619u</span>; };  <span class="c">// FNV prime</span>
+
+add(st.lcg_rand_state);                  <span class="c">// the RNG state itself</span>
+<span class="k">for</span> (<span class="k">auto</span> v : st.current_minerals) add(v); <span class="c">// economy</span>
+<span class="k">for</span> (unit_t* u : ptr(st.visible_units)) {  <span class="c">// every visible unit...</span>
+  add((u-&gt;shield_points + u-&gt;hp).raw_value);
+  add(u-&gt;exact_position.x.raw_value);     <span class="c">// ...its fixed-point position</span>
+  add(u-&gt;exact_position.y.raw_value);
+}</code></pre>
+    <p class="codecap">Hashing the <code>raw_value</code> of fp8 positions is only meaningful <i>because</i> the math is fixed-point — two machines must agree on the exact integer, not "approximately."</p>
+
+    <div class="demo">
+      <div class="demo-head"><span class="dot"></span><span class="demo-title">insync_hash — flip one bit, get caught</span></div>
+      <p class="demo-sub">two machines hash their unit state · nudge one unit's position by 1/256 of a pixel and watch the hashes split</p>
+      <canvas id="ds" width="980" height="150" style="width:100%;height:auto;margin-bottom:8px"></canvas>
+      <div class="controls">
+        <button class="ctl" id="ds-tick">⏱ Tick 32 frames (compare hashes)</button>
+        <button class="ctl" id="ds-glitch">⚡ Nudge Machine B by 1/256 px</button>
+        <button class="ctl" id="ds-reset">↺ Reset</button>
+      </div>
+      <div class="readout" id="ds-out"></div>
+    </div>
+
+    <details class="dd">
+      <summary>How often, and what happens on mismatch? <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>The hash is computed and broadcast every <b>32 frames</b> (~1.3 seconds), with a 4-slot rolling history so a check can refer to a recent frame even with network jitter:</p>
+        <pre><code><span class="c">// sync.h:943</span>
+<span class="k">if</span> (sync_st.game_started &amp;&amp; sync_st.sync_frame % <span class="n">32</span> == <span class="n">0</span>) {
+  update_insync_hash();
+  send_insync_check();
+}
+<span class="c">// sync.h:795 — on receipt</span>
+<span class="k">if</span> (hash != sync_st.insync_hash.at(index)) kill_client(client);</code></pre>
+        <p>There's no attempt to <i>repair</i> a desync — in a peer model there's no authority to repair toward. The only safe move is to remove the diverged player. This is why so much engineering goes into <i>preventing</i> divergence (fixed-point, seeded RNG, deterministic iteration order) rather than recovering from it.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The payload</div>
+    <h2 id="actions">The action stream: what actually crosses the wire.</h2>
+    <p>A "command" is encoded as a 1-byte <b>action id</b> followed by parameters. The simulation reads these from a per-frame buffer and applies them in order. Because the encoding is fixed and the application is deterministic, the same bytes mean the same thing on every machine — and in every replay.</p>
+    <table class="bw">
+      <tr><th>id</th><th>action</th><th>encoding</th><th>bytes</th></tr>
+      <tr><td><code>9</code></td><td>select units</td><td>count + n×unit_id(16-bit)</td><td>1 + 2n</td></tr>
+      <tr><td><code>12</code></td><td>build</td><td>order, tile_x, tile_y, unit_type</td><td>7</td></tr>
+      <tr><td><code>20</code></td><td>move / attack (default order)</td><td>x, y, target, type, queue</td><td>9</td></tr>
+      <tr><td><code>21</code></td><td>explicit order</td><td>order id + target</td><td>var</td></tr>
+      <tr><td><code>87</code></td><td>player leave</td><td>reason</td><td>2</td></tr>
+    </table>
+    <pre><code><span class="c">// actions.h:1348 — the dispatcher: one byte selects the handler</span>
+<span class="k">bool</span> <span class="f">read_action</span>(<span class="k">int</span> owner, reader_T&amp;&amp; r) {
+  <span class="k">int</span> action_id = r.get&lt;<span class="t">uint8_t</span>&gt;();
+  <span class="k">switch</span> (action_id) {
+    <span class="k">case</span> <span class="n">9</span>:  <span class="k">return</span> read_action_select(owner, r);
+    <span class="k">case</span> <span class="n">12</span>: <span class="k">return</span> read_action_build(owner, r);
+    <span class="k">case</span> <span class="n">20</span>: <span class="k">return</span> read_action_default_order(owner, r);
+    <span class="c">// ... ~40 more</span>
+  }
+}</code></pre>
+    <p>Actions are grouped per game frame in the stream: a <code>uint32</code> frame number, a length byte, then the concatenated actions for that frame (actions.h:1456). The simulation executes a frame's actions only when its <code>current_frame</code> matches — keeping command application locked to the frame clock.</p>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap">
+    <div class="pager">
+      <a href="networking.html"><div class="dir">← PREV</div><div class="ttl">03 · Networking in 1998</div></a>
+      <a class="next" href="simulation.html"><div class="dir">NEXT →</div><div class="ttl">05 · The Simulation</div></a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <b>Inside Brood War</b> · educational teardown, not affiliated with Blizzard.<br>
+      Engine source: <a href="https://github.com/OpenBW/openbw">OpenBW</a> by <a href="https://github.com/tscmoo">Vegard Mella ("tscmoo")</a>.
+    </div>
+    <div>
+      Sources: <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Wyatt · Code of Honor</a> · <a href="https://en.wikipedia.org/wiki/StarCraft:_Brood_War">Wikipedia</a> · <a href="https://liquipedia.net/starcraft/Main_Page">Liquipedia</a><br>
+      StarCraft &amp; Brood War © Blizzard Entertainment.
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+<script>
+function css(x){return getComputedStyle(document.documentElement).getPropertyValue(x).trim();}
+
+/* ---- fp8 inspector ---- */
+(function(){
+  var el=document.getElementById('fp-val'), v=document.getElementById('fp-valv'), out=document.getElementById('fp-out');
+  var c=document.getElementById('fp'), ctx=c.getContext('2d');
+  function draw(){
+    var real=parseFloat(el.value);
+    var raw=Math.round(real*256);          // fp8 raw
+    var stored=raw/256;
+    v.textContent=real.toFixed(2);
+    var W=c.width,H=c.height; ctx.clearRect(0,0,W,H);
+    // 32-bit word, highlight 8 fraction bits
+    var bits=[]; var u=raw>>>0; for(var i=31;i>=0;i--) bits.push((u>>i)&1);
+    var bw=Math.min(26,(W-80)/32), x0=(W-bw*32)/2, y=46;
+    ctx.font='11px JetBrains Mono'; ctx.textAlign='center';
+    for(var i=0;i<32;i++){
+      var frac = i>=24;
+      ctx.fillStyle = frac? 'rgba(63,217,255,.18)':'rgba(182,92,255,.12)';
+      ctx.fillRect(x0+i*bw, y, bw-2, 30);
+      ctx.strokeStyle=css('--line'); ctx.strokeRect(x0+i*bw, y, bw-2, 30);
+      ctx.fillStyle= bits[i]? (frac?css('--cyan'):css('--zerg')) : css('--text-faint');
+      ctx.fillText(bits[i], x0+i*bw+bw/2-1, y+20);
+    }
+    ctx.fillStyle=css('--zerg'); ctx.textAlign='left'; ctx.font='11px JetBrains Mono';
+    ctx.fillText('◄ 24 integer bits', x0, y-8);
+    ctx.fillStyle=css('--cyan'); ctx.textAlign='right';
+    ctx.fillText('8 fraction bits ►', x0+bw*32, y-8);
+    ctx.textAlign='center'; ctx.fillStyle=css('--text-dim'); ctx.font='12px JetBrains Mono';
+    ctx.fillText('raw int32 = '+raw+'    →    value = raw/256 = '+stored.toFixed(5), W/2, y+58);
+    out.innerHTML='You asked for <b>'+real.toFixed(2)+'</b>. Stored as raw integer <b>'+raw+'</b>, which is exactly <b>'+stored.toFixed(5)+'</b>. Every machine stores the same integer — zero ambiguity.';
+  }
+  el.oninput=draw; draw();
+})();
+
+/* ---- LCG rng ---- */
+(function(){
+  var seedEl=document.getElementById('rng-seed'), out=document.getElementById('rng-out');
+  var aEl=document.getElementById('rng-a'), bEl=document.getElementById('rng-b');
+  var A, B;
+  function mkLCG(seed){ var s=seed>>>0; return function(){ s=(Math.imul(s,22695477)+1)>>>0; return (s>>>16)&0x7fff; }; }
+  function reset(){ var sd=parseInt(seedEl.value,10)||0; A=mkLCG(sd); B=mkLCG(sd); aEl.innerHTML=''; bEl.innerHTML=''; out.innerHTML='Seeded both machines with <b>'+sd+'</b>. Roll to compare.'; }
+  function roll(){
+    var ra=A(), rb=B(); var same=ra===rb;
+    var color=same?css('--green'):css('--red');
+    aEl.innerHTML += '<div>roll → <b style="color:'+css('--cyan')+'">'+ra+'</b></div>';
+    bEl.innerHTML += '<div>roll → <b style="color:'+css('--terran')+'">'+rb+'</b></div>';
+    aEl.scrollTop=aEl.scrollHeight; bEl.scrollTop=bEl.scrollHeight;
+    out.innerHTML = same ? '<b style="color:'+css('--green')+'">✓ identical</b> — same seed, same math, same sequence. This is why lockstep can trust "random".'
+                         : '<b style="color:'+css('--red')+'">✗ diverged</b>';
+  }
+  document.getElementById('rng-roll').onclick=roll;
+  document.getElementById('rng-reset').onclick=reset;
+  seedEl.oninput=reset; reset();
+})();
+
+/* ---- desync hash ---- */
+(function(){
+  var out=document.getElementById('ds-out');
+  var c=document.getElementById('ds'), ctx=c.getContext('2d');
+  var A, B, glitched, frame;
+  function fnv(arr){ var h=2166136261>>>0; for(var i=0;i<arr.length;i++){ h^=(arr[i]>>>0); h=Math.imul(h,16777619)>>>0; } return h>>>0; }
+  function reset(){
+    // 3 units, fp8 raw positions
+    A=[{x:947,y:1280},{x:5120,y:768},{x:2304,y:3200}];
+    B=A.map(function(u){return {x:u.x,y:u.y};});
+    glitched=false; frame=0; render('Both machines hold identical unit state. Tick to hash & compare.');
+  }
+  function hashOf(units){ var a=[]; units.forEach(function(u){a.push(u.x);a.push(u.y);}); return fnv(a); }
+  function glitch(){ if(glitched) return; B[1].x += 1; glitched=true; render('⚡ Machine B\'s unit 2 moved by raw +1 (= 1/256 px). Invisible on screen — but the hash will betray it.'); }
+  function tick(){
+    frame+=32;
+    var ha=hashOf(A), hb=hashOf(B);
+    var hx='0x'+('00000000'+ha.toString(16)).slice(-8), hy='0x'+('00000000'+hb.toString(16)).slice(-8);
+    if(ha===hb){ render('frame '+frame+' · A='+hx+' · B='+hy+' · <b style="color:'+css('--green')+'">✓ in sync</b>'); }
+    else { render('frame '+frame+' · A='+hx+' · B=<b style="color:'+css('--red')+'">'+hy+'</b> · <b style="color:'+css('--red')+'">✗ DESYNC → kill_client(B)</b>'); }
+  }
+  function render(msg){
+    var W=c.width,H=c.height; ctx.clearRect(0,0,W,H);
+    [['Machine A',A,css('--cyan'),20],['Machine B',B,css('--terran'),W/2+20]].forEach(function(m){
+      var label=m[0],units=m[1],col=m[2],ox=m[3];
+      ctx.fillStyle=col; ctx.font='bold 13px Inter'; ctx.textAlign='left'; ctx.fillText(label, ox, 24);
+      ctx.strokeStyle=css('--line'); ctx.strokeRect(ox, 34, W/2-40, H-50);
+      units.forEach(function(u){
+        var px=ox+10+(u.x/6000)*(W/2-60), py=44+(u.y/3600)*(H-70);
+        ctx.beginPath(); ctx.arc(px,py,7,0,Math.PI*2); ctx.fillStyle=col; ctx.fill();
+        ctx.fillStyle=css('--text-faint'); ctx.font='10px JetBrains Mono';
+        ctx.fillText('('+u.x+','+u.y+')', px+10, py+3);
+      });
+    });
+    out.innerHTML=msg;
+  }
+  document.getElementById('ds-tick').onclick=tick;
+  document.getElementById('ds-glitch').onclick=glitch;
+  document.getElementById('ds-reset').onclick=reset;
+  reset();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Simulation — Inside Brood War</title>
+<meta name="description" content="One Brood War frame from start to finish: the 24fps update loop, the unit order state machine, the iscript animation bytecode VM, pathfinding regions, and the memory model — from the OpenBW source.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="progress"></div>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html"><span class="logo">BW</span> Inside Brood War <small>· the engine, dissected</small></a>
+    <button class="nav-toggle btn">☰</button>
+    <div class="nav-links">
+      <a href="index.html">Home</a>
+      <a href="history.html">History</a>
+      <a href="lockstep.html">Lockstep</a>
+      <a href="networking.html">Networking</a>
+      <a href="determinism.html">Determinism</a>
+      <a href="simulation.html">Simulation</a>
+      <a href="replays.html">Replays</a>
+    </div>
+  </div>
+</nav>
+
+<header class="page-head">
+  <div class="wrap">
+    <div class="crumbs"><a href="index.html">Home</a> / 05 — The Loop</div>
+    <h1>The Simulation</h1>
+    <p class="page-lede">Everything above exists to let one function run identically everywhere: the per-frame update. Here's what happens inside a single tick — 24 times a second — and how units, animation, and memory are organized to make it fast and reproducible.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap narrow prose">
+    <div class="section-kicker">The heartbeat</div>
+    <h2>24 frames a second, every one identical.</h2>
+    <p class="lead">The simulation advances in fixed <b>logical frames</b> — 24 per second. Each frame is a deterministic function of the last frame plus that frame's commands. Game speed changes only the wall-clock time per frame, never the logic — which is why a replay plays identically at any speed.</p>
+
+    <pre><code><span class="c">// bwgame.h:13083 — the whole frame, in order</span>
+<span class="k">void</span> <span class="f">process_frame</span>() {
+  recede_creep();                          <span class="c">// Zerg creep slowly retreats</span>
+  <span class="k">if</span> (st.update_tiles_countdown == <span class="n">0</span>) st.update_tiles_countdown = <span class="n">100</span>;
+  --st.update_tiles_countdown;
+  update_tiles = st.update_tiles_countdown == <span class="n">0</span>;  <span class="c">// fog-of-war every 100 frames</span>
+  update_units();                          <span class="c">// orders, movement, combat</span>
+  update_bullets();                        <span class="c">// projectiles in flight</span>
+  update_thingies();                       <span class="c">// effects, sprites, splatter</span>
+}</code></pre>
+    <p>The order is fixed and so is the iteration order of every list inside it. That determinism-of-ordering matters as much as the fixed-point math: if two machines updated units in a different sequence, an RNG call could land on a different unit and desync.</p>
+
+    <div class="demo">
+      <div class="demo-head"><span class="dot"></span><span class="demo-title">one frame, stage by stage</span></div>
+      <p class="demo-sub">step through process_frame() · watch the frame counter and per-stage work</p>
+      <canvas id="loop" width="980" height="220" style="width:100%;height:auto"></canvas>
+      <div class="controls">
+        <button class="ctl" id="loop-step">▶ Next stage</button>
+        <button class="ctl" id="loop-auto">⏩ Run</button>
+        <button class="ctl" id="loop-reset">↺ Reset</button>
+      </div>
+      <div class="readout" id="loop-out"></div>
+    </div>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Units</div>
+    <h2>Each unit is a small state machine.</h2>
+    <p>A unit is a small bundle of state:</p>
+    <ul class="blist">
+      <li>a current <b>order</b> (Move, AttackUnit, ConstructingBuilding, Die…)</li>
+      <li>an <code>order_state</code> counter the handler advances</li>
+      <li>an order <b>queue</b> for shift-clicked commands</li>
+      <li>a pile of status flags</li>
+    </ul>
+    <p>Updating one unit runs, in order: main order → secondary order (gather/repair/addon) → subunit (e.g. a tank turret) → animation:</p>
+    <pre><code><span class="c">// bwgame.h:8445</span>
+<span class="k">void</span> <span class="f">update_unit</span>(unit_t* u) {
+  update_unit_values(u);        <span class="c">// hp/shield/energy regen, timers</span>
+  execute_main_order(u);        <span class="c">// the big order switch</span>
+  execute_secondary_order(u);   <span class="c">// gather, repair, build addon...</span>
+  <span class="k">if</span> (u-&gt;subunit &amp;&amp; !ut_turret(u)) update_unit(u-&gt;subunit);
+  <span class="k">if</span> (u-&gt;sprite &amp;&amp; !iscript_execute_sprite(u-&gt;sprite)) u-&gt;sprite = <span class="k">nullptr</span>;
+}</code></pre>
+
+    <details class="dd">
+      <summary>The order switch — one giant dispatch <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p><code>execute_main_order</code> (bwgame.h:7620) is a large switch over the <code>Orders</code> enum routing to per-order handlers: <code>order_Die</code>, movement+pathfinding for <code>Move</code>, target tracking and firing for <code>AttackUnit</code>/<code>AttackMove</code>, <code>ConstructingBuilding</code>, <code>Train</code>, plus race-specifics like <code>ZergBirth</code>, <code>ZergUnitMorph</code>, and Protoss warp-in. Each handler is a step of a state machine — it reads <code>order_state</code>, does a little work, maybe advances the state or pops the order queue.</p>
+      </div>
+    </details>
+    <details class="dd">
+      <summary>The build queue and a faithfully-reproduced quirk <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>A production building holds up to <b>5</b> queued units (<code>static_vector&lt;const unit_type_t*, 5&gt; build_queue</code>). OpenBW even reproduces a strange original behavior via a <code>build_queue_limbo</code> field — recent commits (<code>a59617d</code>, <code>0fa172f</code>) exist specifically to <i>replicate</i> BW's quirky queue handling rather than "fix" it. In a determinism-faithful rewrite, matching the original's bugs is correctness: a desync against real BW would otherwise occur.</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Animation as code</div>
+    <h2>iscript: a tiny virtual machine per image.</h2>
+    <p class="lead">Brood War's animations aren't just frame sequences — they're <b>programs</b>. Each graphical image runs a bytecode script (<code>iscript</code>) on a little stack-less VM with a program counter. Opcodes play frames, wait, turn, fire weapons, play sounds, spawn sprites, and crucially <b>signal the order system</b> — so the visual animation and the game logic stay welded together and deterministic.</p>
+
+    <pre><code><span class="c">// data_types.h:373 — a sample of the ~44 iscript opcodes</span>
+opc_playfram, opc_wait, opc_waitrand, opc_goto, opc_call, opc_return,
+opc_attack, opc_attackwith, opc_move, opc_turn1cwise, opc_turnccwise,
+opc_playsnd, opc_sigorder, opc_orderdone, opc_creategasoverlays, ...
+
+<span class="c">// game_types.h:392 — the VM's state per image</span>
+<span class="k">struct</span> <span class="t">iscript_state_t</span> {
+  <span class="k">const</span> iscript_t::script* current_script;
+  <span class="t">size_t</span> program_counter;   <span class="c">// byte offset into the bytecode</span>
+  <span class="t">size_t</span> return_address;    <span class="c">// for call/return</span>
+  <span class="k">int</span> animation;            <span class="c">// Init, Walking, GndAttkInit, Death...</span>
+  <span class="k">int</span> wait;                 <span class="c">// frames to idle before next opcode</span>
+};</code></pre>
+
+    <div class="demo">
+      <div class="demo-head"><span class="dot"></span><span class="demo-title">iscript VM — step a Marine's attack animation</span></div>
+      <p class="demo-sub">a stylized GndAttkInit script · watch the program counter, wait timer, and when it signals the order system</p>
+      <canvas id="isc" width="980" height="260" style="width:100%;height:auto"></canvas>
+      <div class="controls">
+        <button class="ctl" id="isc-step">▶ Step opcode</button>
+        <button class="ctl" id="isc-auto">⏩ Run</button>
+        <button class="ctl" id="isc-reset">↺ Reset</button>
+      </div>
+      <div class="readout" id="isc-out"></div>
+    </div>
+
+    <details class="dd">
+      <summary>How <code>wait</code> ties the VM to the 24fps clock <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>When the VM hits <code>opc_wait N</code>, it stores <code>N</code> in <code>wait</code> and stops. On each game frame, <code>wait</code> is decremented; only when it reaches zero does the VM resume executing opcodes. That's how an animation paces itself to real frames without any timers — the frame loop <i>is</i> the clock. Because every machine runs the same frames, every machine's animations advance in lockstep too. <code>opc_sigorder</code>/<code>opc_orderdone</code> flip flags the order state machine reads, so "the recoil animation finished" can drive "the shot fires."</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap narrow prose">
+    <div class="section-kicker">Memory model</div>
+    <h2>Fixed pools, intrusive lists, no surprises.</h2>
+    <p class="lead">Determinism extends to memory layout. The engine pre-allocates fixed-capacity object pools and threads objects onto <b>intrusive linked lists</b> — the list pointers live inside the objects themselves. There's no general-purpose allocator churning during a frame, no pointer addresses leaking into game logic, and allocation/free is O(1).</p>
+    <pre><code><span class="c">// game_types.h:47 — fixed-capacity pools (capacity, chunk size)</span>
+object_container&lt;<span class="t">unit_t</span>,   <span class="n">1700</span>, <span class="n">17</span>&gt; units_container;
+object_container&lt;<span class="t">bullet_t</span>,  <span class="n">100</span>, <span class="n">10</span>&gt; bullets_container;
+object_container&lt;<span class="t">sprite_t</span>, <span class="n">2500</span>, <span class="n">25</span>&gt; sprites_container;
+object_container&lt;<span class="t">image_t</span>,  <span class="n">5000</span>, <span class="n">50</span>&gt; images_container;</code></pre>
+    <div class="stats">
+      <div class="stat"><div class="v">1700</div><div class="l">max units</div></div>
+      <div class="stat"><div class="v">100</div><div class="l">max bullets</div></div>
+      <div class="stat"><div class="v">2500</div><div class="l">max sprites</div></div>
+      <div class="stat"><div class="v">5000</div><div class="l">max images</div></div>
+    </div>
+    <p>Units live on several lists at once — <code>visible_units</code>, <code>hidden_units</code>, per-player lists, <code>cloaked_units</code> — each via a different intrusive link, so a unit can be on the "all visible" list and its owner's list simultaneously without any extra allocation.</p>
+
+    <details class="dd">
+      <summary>Save / restore: the state_copier <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>State is split into <code>state_base_copyable</code> (everything that can be snapshotted: frame number, economy, RNG state, tiles) and <code>state_base_non_copyable</code> (runtime lists and pools). The <b>state_copier</b> (bwgame.h:19551) deep-copies the world by walking the object containers by index and <i>remapping</i> every pointer — unit→unit, sprite→sprite — so a restored snapshot has internally consistent references. This is what lets tools and AI rewind and branch the simulation. Recent commits (<code>a59617d</code>) fixed the copier's handling of the <code>build_queue_limbo</code> quirk — even the save system must preserve quirks to stay deterministic.</p>
+      </div>
+    </details>
+    <details class="dd">
+      <summary>Pathfinding: regions, then waypoints <span class="badge">deeper</span></summary>
+      <div class="dd-body">
+        <p>Maps are decomposed into walkable <b>regions</b>. Long-distance pathing runs <a href="https://en.wikipedia.org/wiki/A*_search_algorithm">A*</a> over the region adjacency graph (cheap — far fewer regions than tiles); short-distance pathing then produces concrete waypoints within and between adjacent regions (capped around 24 waypoints). Walkability is resolved per-tile, with partially-walkable tiles falling back to finer <code>vf4</code> sub-tile flags (bwgame.h:767). A spatial index — units kept sorted on X and Y — answers "what's near this box?" for collision and targeting without scanning all 1700 units. Tiles are 32×32 px; walkability granularity is 8×8 px "walk tiles."</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="tight">
+  <div class="wrap">
+    <div class="pager">
+      <a href="determinism.html"><div class="dir">← PREV</div><div class="ttl">04 · The Determinism Engine</div></a>
+      <a class="next" href="replays.html"><div class="dir">NEXT →</div><div class="ttl">06 · Replays</div></a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <b>Inside Brood War</b> · educational teardown, not affiliated with Blizzard.<br>
+      Engine source: <a href="https://github.com/OpenBW/openbw">OpenBW</a> by <a href="https://github.com/tscmoo">Vegard Mella ("tscmoo")</a>.
+    </div>
+    <div>
+      Sources: <a href="https://www.codeofhonor.com/blog/reducing-perceived-latency">Wyatt · Code of Honor</a> · <a href="https://en.wikipedia.org/wiki/StarCraft:_Brood_War">Wikipedia</a> · <a href="https://liquipedia.net/starcraft/Main_Page">Liquipedia</a><br>
+      StarCraft &amp; Brood War © Blizzard Entertainment.
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+<script>
+function css(x){return getComputedStyle(document.documentElement).getPropertyValue(x).trim();}
+
+/* ---- frame loop visualizer ---- */
+(function(){
+  var c=document.getElementById('loop'), ctx=c.getContext('2d'), out=document.getElementById('loop-out');
+  var stages=[
+    ['recede_creep()','Zerg creep edges retreat by one weighted tile'],
+    ['tile / fog update','every 100 frames: refresh visibility'],
+    ['update_units()','run each unit\'s orders, movement, combat, animation'],
+    ['update_bullets()','advance projectiles, apply damage on impact'],
+    ['update_thingies()','effects, splatter, decoration sprites'],
+    ['process_triggers()','map scripts (checked ~every 30 frames)']
+  ];
+  var i=-1, frame=0, timer=null;
+  function step(){
+    i++;
+    if(i>=stages.length){ i=0; frame++; }
+    draw();
+  }
+  function draw(){
+    var W=c.width,H=c.height; ctx.clearRect(0,0,W,H);
+    ctx.fillStyle=css('--cyan'); ctx.font='bold 15px JetBrains Mono'; ctx.textAlign='left';
+    ctx.fillText('current_frame = '+frame, 24, 30);
+    var y0=58, rh=26, x0=24;
+    stages.forEach(function(s,k){
+      var active = k===i;
+      var y=y0+k*rh;
+      ctx.fillStyle= active? 'rgba(63,217,255,.14)':'transparent';
+      ctx.fillRect(x0-8, y-16, W-x0-8, rh-4);
+      ctx.fillStyle= active? css('--cyan'):css('--text-faint');
+      ctx.font= active?'bold 14px JetBrains Mono':'13px JetBrains Mono';
+      ctx.fillText((active?'▶ ':'  ')+s[0], x0, y);
+      ctx.fillStyle= active? css('--text'):css('--text-faint'); ctx.font='12px Inter';
+      ctx.fillText(s[1], x0+260, y);
+    });
+    out.innerHTML = i<0 ? 'Click <b>Next stage</b> to walk one frame.' : 'Frame <b>'+frame+'</b> · stage <b>'+stages[i][0]+'</b>';
+  }
+  document.getElementById('loop-step').onclick=step;
+  document.getElementById('loop-reset').onclick=function(){ i=-1; frame=0; if(timer){clearInterval(timer);timer=null;document.getElementById('loop-auto').textContent='⏩ Run';} draw(); };
+  document.getElementById('loop-auto').onclick=function(){ var b=this; if(timer){clearInterval(timer);timer=null;b.textContent='⏩ Run';return;} b.textContent='⏸ Pause'; timer=setInterval(step,500); };
+  draw();
+})();
+
+/* ---- iscript VM ---- */
+(function(){
+  var c=document.getElementById('isc'), ctx=c.getContext('2d'), out=document.getElementById('isc-out');
+  // stylized GndAttkInit program
+  var prog=[
+    {op:'playfram', arg:'0x11', note:'show attack frame'},
+    {op:'wait', arg:'1', note:'idle 1 frame'},
+    {op:'playfram', arg:'0x12', note:'recoil frame'},
+    {op:'attackwith', arg:'1', note:'fire weapon 1 (Gauss rifle)'},
+    {op:'wait', arg:'1', note:'idle 1 frame'},
+    {op:'sigorder', arg:'1', note:'signal order system: shot done'},
+    {op:'playfram', arg:'0x00', note:'back to idle frame'},
+    {op:'goto', arg:'GndAttkRpt', note:'loop the attack'}
+  ];
+  var pc=0, wait=0, sig=false, timer=null;
+  function step(){
+    if(wait>0){ wait--; draw('⏳ waiting ('+wait+' frames left) — VM paused, frame clock ticking'); return; }
+    var ins=prog[pc];
+    var msg='';
+    if(ins.op==='wait'){ wait=parseInt(ins.arg); msg='wait '+ins.arg+' → VM idles until frame clock drains it'; }
+    else if(ins.op==='sigorder'){ sig=true; msg='sigorder 1 → sets a flag the order state machine reads ("fire complete")'; }
+    else if(ins.op==='goto'){ msg='goto '+ins.arg+' → jump program counter (loops forever while attacking)'; pc=0; draw(msg); return; }
+    else if(ins.op==='attackwith'){ msg='attackwith 1 → spawn the weapon bullet (deterministic, uses lcg_rand for spread)'; }
+    else { msg=ins.op+' '+ins.arg+' → '+ins.note; }
+    pc=(pc+1)%prog.length;
+    draw(msg);
+  }
+  function draw(msg){
+    var W=c.width,H=c.height; ctx.clearRect(0,0,W,H);
+    ctx.font='13px JetBrains Mono'; var y0=30, rh=26, x0=24;
+    prog.forEach(function(ins,k){
+      var active=k===pc && wait===0;
+      var y=y0+k*rh;
+      ctx.fillStyle= active?'rgba(255,215,94,.14)':'transparent'; ctx.fillRect(x0-8,y-16,560,rh-4);
+      ctx.fillStyle= active?css('--protoss'):css('--text-faint'); ctx.textAlign='left';
+      ctx.font= active?'bold 13px JetBrains Mono':'13px JetBrains Mono';
+      ctx.fillText((active?'▶ ':'  ')+String(k).padStart(2,'0')+'  '+ins.op+'  '+ins.arg, x0, y);
+    });
+    // state panel
+    var sx=620;
+    ctx.fillStyle=css('--text-dim'); ctx.font='12px JetBrains Mono'; ctx.textAlign='left';
+    ctx.fillText('VM STATE', sx, 28);
+    ctx.fillStyle=css('--cyan'); ctx.fillText('program_counter = '+pc, sx, 56);
+    ctx.fillStyle= wait>0?css('--red'):css('--green'); ctx.fillText('wait = '+wait, sx, 80);
+    ctx.fillStyle= sig?css('--protoss'):css('--text-faint'); ctx.fillText('order signal = '+(sig?'SET':'—'), sx, 104);
+    ctx.fillStyle=css('--text-faint'); ctx.font='11px JetBrains Mono';
+    ctx.fillText('animation = GndAttkInit', sx, 132);
+    out.innerHTML = msg || 'Step through the Marine\'s attack script.';
+  }
+  document.getElementById('isc-step').onclick=step;
+  document.getElementById('isc-reset').onclick=function(){ pc=0;wait=0;sig=false; if(timer){clearInterval(timer);timer=null;document.getElementById('isc-auto').textContent='⏩ Run';} draw(''); };
+  document.getElementById('isc-auto').onclick=function(){ var b=this; if(timer){clearInterval(timer);timer=null;b.textContent='⏩ Run';return;} b.textContent='⏸ Pause'; timer=setInterval(step,550); };
+  draw('');
+})();
+</script>
+</body>
+</html>
